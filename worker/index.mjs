@@ -243,7 +243,7 @@ export class ForecastCache {
       if (previous.modified) headers.set('If-Modified-Since', previous.modified);
       const response = await fetch(providerUrl(point), {
         headers,
-        redirect: 'error',
+        redirect: 'manual',
         signal: AbortSignal.timeout(8000),
       });
       if (response.status === 304 && previous.payload) {
