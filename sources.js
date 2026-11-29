@@ -13,7 +13,7 @@
 const Sources = (() => {
   'use strict';
 
-  const CACHE_TTL = 15 * 60 * 1000;        // prognoser – nytt underlag ett par gånger per timme
+  const CACHE_TTL = 6 * 3600 * 1000;
   const GEO_TTL = 30 * 24 * 3600 * 1000;   // koordinater för en ort ändras inte
   const hourKey = (iso) => new Date(iso).toISOString().slice(0, 13) + ':00:00Z';
 
@@ -58,7 +58,7 @@ const Sources = (() => {
     const timer = setTimeout(() => ctrl.abort(), timeout);
     try {
       const res = await fetch(url, { signal: ctrl.signal });
-      if (!res.ok) throw new Error(`HTTP ${res.status} från ${new URL(url).host}`);
+      if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status} från ${new URL(url).host}`), { status: res.status });
       return await res.json();
     } finally { clearTimeout(timer); }
   }
@@ -141,7 +141,7 @@ const Sources = (() => {
 
     rows.forEach((row, i) => {
       const next = rows[i + 1];
-      row.rate = next && next._amount !== null ? next._amount / next._span : 0;
+      row.rate = next && next._amount !== null ? next._amount / next._span : null;
       row.pop = next ? next._pop : null;
     });
 
@@ -172,7 +172,7 @@ const Sources = (() => {
         humidity: inst.relative_humidity ?? null,
         cloud: inst.cloud_area_fraction ?? null,
         symbol: metSymbol(block?.summary?.symbol_code),
-        rate: typeof amount === 'number' ? amount / span : 0,
+        rate: typeof amount === 'number' ? amount / span : null,
         pop: block?.details?.probability_of_precipitation ?? null,
       };
     });
@@ -184,15 +184,15 @@ const Sources = (() => {
 
   // Open-Meteo anger nederbörd som summan för timmen FÖRE tidsstämpeln,
   // så samma bakåtflytt görs här som för SMHI.
-  async function ecmwf(lat, lon) {
+  async function openMeteo(lat, lon, { id, name, model }) {
     const url = 'https://api.open-meteo.com/v1/forecast' +
       `?latitude=${Number(lat).toFixed(4)}&longitude=${Number(lon).toFixed(4)}` +
       '&hourly=temperature_2m,relative_humidity_2m,precipitation,precipitation_probability,' +
       'weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,wind_gusts_10m' +
-      '&models=ecmwf_ifs025&wind_speed_unit=ms&forecast_days=10&timezone=UTC';
+      `&models=${model}&wind_speed_unit=ms&forecast_days=10&timezone=UTC`;
     const raw = await getJson(url);
     const h = raw.hourly;
-    if (!h || !h.time) throw new Error('ECMWF: tomt svar');
+    if (!h || !h.time) throw new Error(`${name}: tomt svar`);
 
     const rows = h.time.map((t, i) => ({
       time: hourKey(t.endsWith('Z') ? t : `${t}Z`),
@@ -209,27 +209,30 @@ const Sources = (() => {
 
     rows.forEach((row, i) => {
       const next = rows[i + 1];
-      row.rate = next && next._amount !== null ? next._amount : 0;
+      row.rate = next && next._amount !== null ? next._amount : null;
       row.pop = next ? next._pop : null;
     });
 
-    return { id: 'ecmwf', name: 'ECMWF', model: 'IFS via Open-Meteo', updated: null, hours: rows };
+    return { id, name, model: `${name} via Open-Meteo`, updated: null, hours: rows };
   }
 
   /* ---------- publikt ---------- */
 
-  const KEY = (id, lat, lon) => `vd.cache.${id}.${lat.toFixed(3)},${lon.toFixed(3)}`;
+  const KEY = (id, lat, lon) => `vd.cache.global.${id}.${lat.toFixed(4)},${lon.toFixed(4)}`;
+  const globalModels = [
+    { id: 'ecmwf', name: 'ECMWF IFS', model: 'ecmwf_ifs025' },
+    { id: 'gfs', name: 'NOAA GFS', model: 'ncep_gfs_global' },
+    { id: 'icon', name: 'DWD ICON', model: 'icon_global' },
+  ];
 
-  // force = hoppa över cachen, används av uppdateringsknappen
   async function loadAll(lat, lon, { force = false } = {}) {
     const run = (key, fn) => (force ? fn().then((v) => { cacheSet(key, v); return v; }) : cached(key, fn));
-    const jobs = [
-      ['smhi', smhi],
-      ['yr', yr],
-      ['ecmwf', ecmwf],
-    ];
+    const jobs = globalModels.map((model) => [model.id, () => openMeteo(lat, lon, model)]);
+    jobs.push(['yr', () => yr(lat, lon)]);
+    // Grov gräns kring SNOW-området. SMHI avgör täckningen nära kanterna.
+    if (lat >= 49 && lat <= 74 && lon >= -19 && lon <= 55) jobs.unshift(['smhi', () => smhi(lat, lon)]);
     const settled = await Promise.allSettled(
-      jobs.map(([id, fn]) => run(KEY(id, lat, lon), () => fn(lat, lon)))
+      jobs.map(([id, fn]) => run(KEY(id, lat, lon), async () => ({ ...await fn(), fetchedAt: new Date().toISOString() })))
     );
 
     const sources = [];
@@ -237,11 +240,11 @@ const Sources = (() => {
     settled.forEach((res, i) => {
       const id = jobs[i][0];
       if (res.status === 'fulfilled') sources.push(withSpans(res.value));
-      else errors[id] = String(res.reason && res.reason.message ? res.reason.message : res.reason);
+      else if (id !== 'smhi' || res.reason?.status !== 404) errors[id] = String(res.reason && res.reason.message ? res.reason.message : res.reason);
     });
 
     if (!sources.length) throw new Error(Object.values(errors).join(' · ') || 'Ingen källa svarade');
-    return { lat, lon, generated: new Date().toISOString(), sources, errors };
+    return { lat, lon, generated: sources.map((s) => s.fetchedAt).sort().at(-1), sources, errors };
   }
 
   // Prognoserna glesnar med tiden; varje punkt får bära hur många timmar den
@@ -281,13 +284,31 @@ const Sources = (() => {
 
   const bare = (t) => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
+  async function locationTimezone(lat, lon) {
+    const key = `vd.geo.timezone.${lat.toFixed(4)},${lon.toFixed(4)}`;
+    try {
+      return await cached(key, async () => {
+        const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m&forecast_days=1&timezone=auto`;
+        return (await getJson(url, 5000)).timezone;
+      }, GEO_TTL);
+    } catch { return null; }
+  }
+
   async function searchPlaces(q) {
+    const coordinates = q.match(/^([+-]?\d+(?:\.\d+)?)\s*[,;]\s*([+-]?\d+(?:\.\d+)?)$/);
+    if (coordinates) {
+      const lat = Number(coordinates[1]), lon = Number(coordinates[2]);
+      if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return [];
+      return [{ name: `${lat}, ${lon}`, lat, lon, typ: 'Koordinater' }];
+    }
     const url = 'https://geocoding-api.open-meteo.com/v1/search' +
-      `?name=${encodeURIComponent(q)}&count=12&language=sv&format=json&countryCode=SE`;
-    const raw = await cached(`vd.geo2.${q.toLowerCase()}`, () => getJson(url, 8000), GEO_TTL);
+      `?name=${encodeURIComponent(q)}&count=12&language=sv&format=json`;
+    const raw = await cached(`vd.geo.global.${q.toLowerCase()}`, () => getJson(url, 8000), GEO_TTL);
 
     const alla = (raw.results || []).map((r) => ({
       name: r.name,
+      country: r.country || r.country_code,
+      timezone: r.timezone,
       kommun: r.admin2 || r.admin3 || null,
       lan: r.admin1 || null,
       lat: r.latitude,
@@ -317,6 +338,7 @@ const Sources = (() => {
         name: raw.city || raw.locality || raw.principalSubdivision || 'Min position',
         kommun: raw.localityInfo?.administrative?.find((a) => a.adminLevel === 7)?.name || raw.city || null,
         lan: raw.principalSubdivision || null,
+        country: raw.countryName || raw.countryCode,
       };
     } catch {
       return { name: 'Min position', kommun: null, lan: null };
@@ -348,5 +370,5 @@ const Sources = (() => {
     }, 24 * 3600e3);
   }
 
-  return { loadAll, searchPlaces, reverseGeocode, sunMoon };
+  return { loadAll, locationTimezone, searchPlaces, reverseGeocode, sunMoon };
 })();

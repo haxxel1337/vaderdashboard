@@ -1,7 +1,7 @@
 {
   "name": "Väderdashboard – troligaste prognos",
   "short_name": "Väder",
-  "description": "SMHI, Yr och ECMWF sammanvägda till en troligaste prognos.",
+  "description": "Jämför globala vädermodeller och regionala vädertjänster.",
   "lang": "sv-SE",
   "start_url": "./",
   "scope": "./",

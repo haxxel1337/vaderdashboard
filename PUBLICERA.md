@@ -1,7 +1,6 @@
 # Publicera på GitHub Pages
 
-Sidan är statisk och hämtar väderdata direkt i webbläsaren, så GitHub Pages
-räcker – ingen server, ingen Cloudflare, inget att installera.
+GitHub Pages räcker för grundversionen. Prognosen hämtas när du öppnar en ort och sparas i webbläsaren i sex timmar.
 
 ## Slå på Pages
 
@@ -17,7 +16,8 @@ Filerna ligger i repots rot, så mappvalet ska vara `/ (root)` – inte `/docs`.
 
 Öppna adressen och kolla att:
 
-- temperaturen och de tre källorna fylls i inom ett par sekunder,
+- Stenungsund visar globala modeller och SMHI,
+- en sökning på Chicago visar Illinois och USA samt ett lokalt klockslag,
 - felraden under enighetsmätaren är tom,
 - **Min position** frågar efter platsåtkomst och byter ort när du tillåter.
 

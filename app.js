@@ -1,13 +1,16 @@
 /* Väderdashboard – klientlogik, sammanvägning och rendering. */
 'use strict';
 
-const TZ = 'Europe/Stockholm';
+const DEFAULT_TZ = 'Europe/Stockholm';
+let tz = DEFAULT_TZ;
 const STORE = { loc: 'vd.location', favs: 'vd.favs', theme: 'vd.theme' };
 
 const SOURCE_META = {
   smhi: { label: 'SMHI', color: 'var(--series-smhi)' },
   yr: { label: 'Yr', color: 'var(--series-yr)' },
-  ecmwf: { label: 'ECMWF', color: 'var(--series-klart)' },
+  ecmwf: { label: 'ECMWF IFS', color: 'var(--series-klart)' },
+  gfs: { label: 'NOAA GFS', color: '#a367d6' },
+  icon: { label: 'DWD ICON', color: '#b78c32' },
 };
 
 const SEVERITY = ['clear', 'fair', 'partlycloudy', 'cloudy', 'fog', 'drizzle',
@@ -64,23 +67,33 @@ const isDay = (date) => !state.loc || sunElevation(date, state.loc.lat, state.lo
  * sunrise-API ger de exakta tiderna och månens upp- och nedgång.
  * ------------------------------------------------------------------ */
 
-// Svensk tids avvikelse från UTC vid en viss tidpunkt, i minuter (60/120).
+// Platsens tidsavvikelse från UTC vid en viss tidpunkt.
 function tzOffsetMin(date) {
   const p = Object.fromEntries(new Intl.DateTimeFormat('sv-SE', {
-    timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit',
+    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).formatToParts(date).map((x) => [x.type, x.value]));
   const asUtc = Date.UTC(+p.year, p.month - 1, +p.day, +p.hour % 24, +p.minute);
-  return Math.round((asUtc - date.getTime()) / 60000);
+  return asUtc / 60000 - Math.floor(date.getTime() / 60000);
 }
 const tzOffsetStr = (date) => {
   const m = tzOffsetMin(date);
   return `${m < 0 ? '-' : '+'}${String(Math.floor(Math.abs(m) / 60)).padStart(2, '0')}:${String(Math.abs(m) % 60).padStart(2, '0')}`;
 };
-// Midnatt svensk tid för ett datum "ÅÅÅÅ-MM-DD"
+// Leta upp början av platsens lokala kalenderdag, även vid tidsomställningar.
 function localMidnight(dayKey) {
-  const guess = Date.parse(`${dayKey}T00:00:00Z`);
-  return new Date(guess - tzOffsetMin(new Date(guess)) * 60000);
+  const guess = Date.parse(`${dayKey}T00:00:00Z`) / 60000;
+  let lo = guess - 24 * 60, hi = guess + 24 * 60;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (dayKeyFmt.format(new Date(mid * 60000)) < dayKey) lo = mid + 1;
+    else hi = mid;
+  }
+  return new Date(lo * 60000);
+}
+
+function shiftCalendarDay(key, days) {
+  return new Date(Date.parse(`${key}T00:00:00Z`) + days * 864e5).toISOString().slice(0, 10);
 }
 
 // Solens upp- och nedgång ett dygn: minut för minut letas övergångarna
@@ -90,12 +103,13 @@ function localMidnight(dayKey) {
 const SUN_H = -0.833;
 const sunCache = new Map();
 function sunTimes(dayKey, lat, lon) {
-  const ck = `${dayKey}|${lat},${lon}`;
+  const ck = `${tz}|${dayKey}|${lat},${lon}`;
   if (sunCache.has(ck)) return sunCache.get(ck);
   const start = localMidnight(dayKey).getTime();
+  const duration = (localMidnight(shiftCalendarDay(dayKey, 1)).getTime() - start) / 60000;
   let rise = null, set = null, up = 0;
   let prev = sunElevation(new Date(start), lat, lon);
-  for (let m = 1; m <= 1440; m++) {
+  for (let m = 1; m <= duration; m++) {
     const d = new Date(start + m * 60000);
     const e = sunElevation(d, lat, lon);
     if (prev <= SUN_H && e > SUN_H && !rise) rise = d;
@@ -205,8 +219,8 @@ function sampleAt(source, t) {
     const mid = (lo + hi) >> 1;
     if (h[mid].t <= t) lo = mid; else hi = mid;
   }
-  const a = h[lo];
-  const b = h[Math.min(lo + 1, h.length - 1)];
+  const a = h[hi].t <= t ? h[hi] : h[lo];
+  const b = h[hi];
   const ta = a.t, tb = b.t;
   const f = tb > ta ? Math.min(Math.max((t - ta) / (tb - ta), 0), 1) : 0;
   const mix = (x, y) => (x === null || x === undefined || y === null || y === undefined ? (x ?? y ?? null) : x + (y - x) * f);
@@ -217,12 +231,25 @@ function sampleAt(source, t) {
     gust: mix(a.gust, b.gust),
     dir: a.dir,
     // Nederbörd är intensitet i mm/h och gäller framåt från punkten.
-    rate: a.rate ?? null,
-    pop: a.pop ?? null,
+    rate: t >= ta && t - ta < a.span * 36e5 ? a.rate ?? null : null,
+    pop: t >= ta && t - ta < a.span * 36e5 ? a.pop ?? null : null,
     humidity: mix(a.humidity, b.humidity),
     cloud: mix(a.cloud, b.cloud),
     symbol: a.symbol,
   };
+}
+
+const modelIds = ['ecmwf', 'gfs', 'icon'];
+function consensusValues(per) {
+  const models = modelIds.map((id) => per[id]).filter(Boolean);
+  return models.length ? models : Object.values(per).filter(Boolean);
+}
+
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  if (!sorted.length) return null;
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
 const mean = (xs) => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null);
@@ -267,19 +294,17 @@ function combine(samples) {
   const wet = rates.filter((r) => r >= 0.1).length;
   const precipAgree = rates.length ? Math.max(wet, rates.length - wet) / rates.length : 1;
   const tempAgree = Math.max(0, 1 - spread / 6);
-  const agreement = 0.40 * symbolAgree + 0.35 * tempAgree + 0.25 * precipAgree;
+  const agreement = vals.length > 1 ? 0.40 * symbolAgree + 0.35 * tempAgree + 0.25 * precipAgree : null;
 
   return {
     n: vals.length,
-    temp: mean(temps),
+    temp: median(temps),
     tempMin: temps.length ? Math.min(...temps) : null,
     tempMax: temps.length ? Math.max(...temps) : null,
     spread,
     rate: mean(rates),
     wetShare: rates.length ? wet / rates.length : 0,
-    // Källornas egna sannolikheter när de finns, annars hur många av dem som
-    // tror på nederbörd alls.
-    pop: pops.length ? mean(pops) : (rates.length ? (wet / rates.length) * 100 : null),
+    pop: mean(pops),
     popSources: pops.length,
     wind: mean(winds),
     gust: gusts.length ? Math.max(...gusts) : null,
@@ -295,13 +320,13 @@ function combine(samples) {
 // Bygger ett gemensamt timrutnät och sammanväger varje timme.
 function buildGrid(data, hours = 240) {
   const start = new Date();
-  start.setMinutes(0, 0, 0);
+  start.setUTCMinutes(0, 0, 0);
   const rows = [];
   for (let i = 0; i < hours; i++) {
     const t = start.getTime() + i * 36e5;
     const per = {};
     for (const s of data.sources) per[s.id] = sampleAt(s, t);
-    const consensus = combine(Object.values(per));
+    const consensus = combine(consensusValues(per));
     if (!consensus) continue;
     rows.push({ t, date: new Date(t), per, c: consensus });
   }
@@ -329,29 +354,30 @@ function buildDays(grid, data) {
       per[s.id] = {
         min: Math.min(...temps),
         max: Math.max(...temps),
-        precip: rates.reduce((a, b) => a + b, 0),
+        precip: rates.length === rows.length ? rates.reduce((a, b) => a + b, 0) : null,
         wind: winds.length ? Math.max(...winds) : null,
         symbol: dominantSymbol(rows.map((r) => r.per[s.id]?.symbol), rows),
       };
     }
-    const mins = Object.values(per).map((p) => p.min);
-    const maxs = Object.values(per).map((p) => p.max);
-    const precips = Object.values(per).map((p) => p.precip);
+    const active = consensusValues(per);
+    const mins = active.map((p) => p.min);
+    const maxs = active.map((p) => p.max);
+    const precips = active.map((p) => p.precip).filter((v) => typeof v === 'number');
     days.push({
       key,
       date: rows[Math.floor(rows.length / 2)].date,
       rows,
       per,
-      min: mean(mins),
-      max: mean(maxs),
+      min: median(mins),
+      max: median(maxs),
       minSpread: mins.length > 1 ? Math.max(...mins) - Math.min(...mins) : 0,
       maxSpread: maxs.length > 1 ? Math.max(...maxs) - Math.min(...maxs) : 0,
       precip: mean(precips),
       precipMin: precips.length ? Math.min(...precips) : 0,
       precipMax: precips.length ? Math.max(...precips) : 0,
-      wind: mean(Object.values(per).map((p) => p.wind).filter((v) => typeof v === 'number')),
+      wind: mean(active.map((p) => p.wind).filter((v) => typeof v === 'number')),
       symbol: dominantSymbol(rows.map((r) => r.c.symbol), rows),
-      agreement: mean(rows.map((r) => r.c.agreement)),
+      agreement: mean(rows.map((r) => r.c.agreement).filter((v) => v !== null)),
     });
   }
   return days.slice(0, 10);
@@ -378,14 +404,19 @@ function dominantSymbol(symbols, rows) {
 const $ = (id) => document.getElementById(id);
 const fmtTemp = (v) => (typeof v === 'number' ? `${Math.round(v)}°` : '–');
 const fmtNum = (v, d = 1) => (typeof v === 'number' ? v.toFixed(d).replace('.', ',') : '–');
-const timeFmt = new Intl.DateTimeFormat('sv-SE', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
-const dayFmt = new Intl.DateTimeFormat('sv-SE', { timeZone: TZ, weekday: 'short' });
-const dateFmt = new Intl.DateTimeFormat('sv-SE', { timeZone: TZ, day: 'numeric', month: 'short' });
-const dayLongFmt = new Intl.DateTimeFormat('sv-SE', { timeZone: TZ, weekday: 'long' });
-const dayKeyFmt = new Intl.DateTimeFormat('sv-SE', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
-// hourCycle h23 i stället för hour12:false – det senare ger "24" vid midnatt i
-// vissa webbläsare, och då hittas varken dygnsgränsen eller dagnamnet i timraden.
-const hourTzFmt = new Intl.DateTimeFormat('sv-SE', { timeZone: TZ, hour: '2-digit', hourCycle: 'h23' });
+let timeFmt, dayFmt, dateFmt, dayLongFmt, dayKeyFmt, hourTzFmt;
+function useTimezone(value) {
+  try { tz = new Intl.DateTimeFormat('sv-SE', { timeZone: value || 'UTC' }).resolvedOptions().timeZone; }
+  catch { tz = 'UTC'; }
+  timeFmt = new Intl.DateTimeFormat('sv-SE', { timeZone: tz, hour: '2-digit', minute: '2-digit' });
+  dayFmt = new Intl.DateTimeFormat('sv-SE', { timeZone: tz, weekday: 'short' });
+  dateFmt = new Intl.DateTimeFormat('sv-SE', { timeZone: tz, day: 'numeric', month: 'short' });
+  dayLongFmt = new Intl.DateTimeFormat('sv-SE', { timeZone: tz, weekday: 'long' });
+  dayKeyFmt = new Intl.DateTimeFormat('sv-SE', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
+  // h23 ger samma timnumrering i alla webbläsare, även vid midnatt.
+  hourTzFmt = new Intl.DateTimeFormat('sv-SE', { timeZone: tz, hour: '2-digit', hourCycle: 'h23' });
+}
+useTimezone(DEFAULT_TZ);
 const hourInTz = (date) => Number(hourTzFmt.format(date)) % 24;
 const esc = (t) => String(t).replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
 const compass = (d) => ['N', 'NO', 'O', 'SO', 'S', 'SV', 'V', 'NV'][Math.round(((d % 360) + 360) % 360 / 45) % 8];
@@ -406,7 +437,7 @@ function renderNow() {
   $('nowGlyph').innerHTML = glyph(c.symbol, isDay(row.date));
   $('nowTemp').textContent = fmtTemp(c.temp);
   $('pbTemp').textContent = fmtTemp(c.temp);
-  $('nowDesc').innerHTML = `${SYMBOL_TEXT[c.symbol] || 'Prognos'}<small>${c.n} av ${state.data.sources.length} källor · spridning ${fmtNum(c.spread)}\u00a0°C</small>`;
+  $('nowDesc').innerHTML = `${SYMBOL_TEXT[c.symbol] || 'Prognos'}<small>${c.n} prognoser i sammanvägningen · spridning ${fmtNum(c.spread)}\u00a0°C</small>`;
 
   const m = [
     ['Nederbörd', `${fmtNum(c.rate, 1)} mm/h`],
@@ -418,11 +449,11 @@ function renderNow() {
   ];
   $('nowMetrics').innerHTML = m.map(([k, v]) => `<div class="metric"><b>${v}</b><span>${k}</span></div>`).join('');
 
-  const pct = Math.round(c.agreement * 100);
-  $('agreeBar').style.width = `${pct}%`;
+  const pct = c.agreement === null ? null : Math.round(c.agreement * 100);
+  $('agreeBar').style.width = `${pct ?? 0}%`;
   $('agreeBar').style.background = pct >= 75 ? 'var(--good)' : pct >= 50 ? 'var(--warning)' : 'var(--serious)';
-  $('agreePct').textContent = `${pct} %`;
-  $('agreeText').textContent = pct >= 75 ? 'Källorna är eniga' : pct >= 50 ? 'Källorna är delvis oeniga' : 'Källorna säger olika saker';
+  $('agreePct').textContent = pct === null ? '–' : `${pct} %`;
+  $('agreeText').textContent = pct === null ? 'En prognos tillgänglig' : pct >= 75 ? 'Källorna är eniga' : pct >= 50 ? 'Källorna är delvis oeniga' : 'Källorna säger olika saker';
 }
 
 /* ---------- Sol och måne i hjältekortet ---------- */
@@ -463,7 +494,7 @@ async function renderSunMoon() {
   if (!loc) return;
   const now = new Date();
   const today = dayKeyFmt.format(now);
-  const yesterday = dayKeyFmt.format(new Date(now.getTime() - 864e5));
+  const yesterday = shiftCalendarDay(today, -1);
   const sun = sunTimes(today, loc.lat, loc.lon);
   const local = { sun, delta: sun.minutes - sunTimes(yesterday, loc.lat, loc.lon).minutes, phase: moonPhaseAt(now) };
   paintSunMoon(local, null);
@@ -563,7 +594,7 @@ function renderChart() {
 
   // Dygnsgränser med veckodag
   rows.forEach((row, i) => {
-    if (hourInTz(row.date) !== 0 || i === 0) return;
+    if (i === 0 || dayKeyFmt.format(row.date) === dayKeyFmt.format(rows[i - 1].date)) return;
     parts.push(`<line class="daysep" x1="${x(i).toFixed(1)}" x2="${x(i).toFixed(1)}" y1="${g.top - 8}" y2="${g.precipBottom}"/>`);
     parts.push(`<text class="dlab" x="${(x(i) + 5).toFixed(1)}" y="${g.top - 1}">${dayFmt.format(row.date)}</text>`);
   });
@@ -661,10 +692,10 @@ function renderHours(rows) {
   $('hours').innerHTML = rows.map((row, i) => {
     const c = row.c;
     const day = isDay(row.date);
-    const hour = hourInTz(row.date);
+    const dayChanged = i > 0 && dayKeyFmt.format(row.date) !== dayKeyFmt.format(rows[i - 1].date);
     const wet = (c.rate || 0) > 0.02;
     return `<button type="button" class="hcell${day ? '' : ' night'}" data-i="${i}" aria-label="${dayFmt.format(row.date)} ${timeFmt.format(row.date)}">
-      <span class="ht">${hour === 0 ? dayFmt.format(row.date) : String(hour).padStart(2, '0')}</span>
+      <span class="ht">${dayChanged ? dayFmt.format(row.date) : timeFmt.format(row.date).replace(/:00$/, '')}</span>
       <svg class="hg" viewBox="0 0 64 64" aria-hidden="true">${glyph(c.symbol, day)}</svg>
       <span class="hv">${fmtTemp(c.temp)}</span>
       <span class="hp${wet ? ' wet' : ''}">${wet ? fmtNum(c.rate, 1) : '·'}</span>
@@ -715,8 +746,8 @@ function setCursor(idx, { scroll = true } = {}) {
     <div class="ro-body">
       <svg viewBox="0 0 64 64" class="ro-glyph" aria-hidden="true">${glyph(c.symbol, isDay(row.date))}</svg>
       <span class="ro-temp">${fmtTemp(c.temp)}</span>
-      <span class="ro-desc">${SYMBOL_TEXT[c.symbol] || ''}<small>${fmtNum(c.rate, 1)} mm/h · ${c.pop === null ? '–' : Math.round(c.pop)} % regnrisk · ${fmtNum(c.wind, 1)} m/s${c.dir === null ? '' : ' ' + compass(c.dir)}</small></span>
-      <span class="ro-agree" title="Hur eniga källorna är">${Math.round(c.agreement * 100)} %<small>enighet</small></span>
+      <span class="ro-desc">${SYMBOL_TEXT[c.symbol] || ''}<small>${fmtNum(c.rate, 1)} mm/h · ${c.pop === null ? 'Regnrisk saknas' : Math.round(c.pop) + ' % regnrisk'} · ${fmtNum(c.wind, 1)} m/s${c.dir === null ? '' : ' ' + compass(c.dir)}</small></span>
+      <span class="ro-agree" title="Hur eniga källorna är">${c.agreement === null ? '–' : Math.round(c.agreement * 100) + ' %'}<small>enighet</small></span>
     </div>
     <div class="ro-srcs">${srcs}</div>`;
 
@@ -784,7 +815,7 @@ function renderHourTable(rows) {
     const sep = key === day ? '' :
       `<tr class="daysep"><td colspan="${srcs.length + 6}"><span class="wd">${dayLongFmt.format(row.date)}</span> ${key}</td></tr>`;
     day = key;
-    const pct = Math.round(row.c.agreement * 100);
+    const pct = row.c.agreement === null ? null : Math.round(row.c.agreement * 100);
     return `${sep}<tr>
       <td class="col-time">${timeFmt.format(row.date)}</td>
       <td class="col-main">${fmtTemp(row.c.temp)}</td>
@@ -792,7 +823,7 @@ function renderHourTable(rows) {
       <td>${fmtNum(row.c.rate, 1)}</td>
       <td>${row.c.pop === null ? '–' : Math.round(row.c.pop) + ' %'}</td>
       <td>${fmtNum(row.c.wind, 1)}${row.c.dir === null ? '' : ` <span class="dir">${compass(row.c.dir)}</span>`}</td>
-      <td class="col-agree"><span class="mini"><i style="width:${pct}%;background:${pct >= 75 ? 'var(--good)' : pct >= 50 ? 'var(--warning)' : 'var(--serious)'}"></i></span>${pct} %</td>
+      <td class="col-agree"><span class="mini"><i style="width:${pct ?? 0}%;background:${pct >= 75 ? 'var(--good)' : pct >= 50 ? 'var(--warning)' : 'var(--serious)'}"></i></span>${pct === null ? '–' : pct + ' %'}</td>
     </tr>`;
   }).join('');
 
@@ -884,8 +915,7 @@ function renderDays() {
   // Sent på kvällen har dagens dygn för få timmar kvar och faller ur listan.
   // Då är första raden imorgon – etiketten måste följa datumet, inte platsen.
   const todayKey = dayKeyFmt.format(new Date());
-  const [y, m, d0] = todayKey.split('-').map(Number);
-  const tomorrowKey = dayKeyFmt.format(new Date(Date.UTC(y, m - 1, d0 + 1, 12)));
+  const tomorrowKey = shiftCalendarDay(todayKey, 1);
   const dagsnamn = (day) => day.key === todayKey ? 'Idag'
     : day.key === tomorrowKey ? 'Imorgon' : dayFmt.format(day.date);
 
@@ -899,7 +929,7 @@ function renderDays() {
   $('days').innerHTML = days.map((d, i) => {
     const left = ((d.min - lo) / span) * 100;
     const width = Math.max(((d.max - d.min) / span) * 100, 4);
-    const pct = Math.round(d.agreement * 100);
+    const pct = d.agreement === null ? null : Math.round(d.agreement * 100);
     const wet = d.precip >= 0.05;
 
     const srcRow = (label, color, p, strong) => `
@@ -933,7 +963,7 @@ function renderDays() {
           <span>Dygnets temperatur${spark.wet ? ' · staplar = nederbörd' : ''}</span>
           <span class="d-sun" title="Soluppgång och solnedgång">${sunIcon}${sunText}</span>
           <span class="d-agree" title="Hur eniga källorna är om dygnet">
-            <span class="mini"><i style="width:${pct}%;background:${pct >= 75 ? 'var(--good)' : pct >= 50 ? 'var(--warning)' : 'var(--serious)'}"></i></span>${pct} % enighet
+            <span class="mini"><i style="width:${pct ?? 0}%;background:${pct >= 75 ? 'var(--good)' : pct >= 50 ? 'var(--warning)' : 'var(--serious)'}"></i></span>${pct === null ? '–' : pct + ' % enighet'}
           </span>
         </div>
         ${spark.svg}
@@ -967,13 +997,22 @@ function renderFavs() {
 
 // Bara det som behövs sparas – träfflistans typ och folkmängd ska inte
 // följa med in i favoriterna.
-const slimLoc = (l) => ({ name: l.name, kommun: l.kommun || null, lan: l.lan || null, lat: l.lat, lon: l.lon });
+const slimLoc = (l) => ({ name: l.name, kommun: l.kommun || null, lan: l.lan || null, country: l.country || null, timezone: l.timezone || null, lat: l.lat, lon: l.lon });
 
 async function setLocation(raw, { remember = true } = {}) {
   const loc = slimLoc(raw);
   state.loc = loc;
-  if (remember) save(STORE.loc, loc);
-  const sub = [loc.kommun, loc.lan].filter(Boolean).join(' · ') || `${loc.lat.toFixed(3)}, ${loc.lon.toFixed(3)}`;
+  ++refreshSeq;
+  renderEmpty();
+  if (!loc.timezone) {
+    loc.resolvingTimezone = true;
+    loc.timezone = await Sources.locationTimezone(loc.lat, loc.lon);
+    delete loc.resolvingTimezone;
+  }
+  if (state.loc !== loc) return;
+  useTimezone(loc.timezone);
+  if (remember || loc.timezone !== raw.timezone) save(STORE.loc, loc);
+  const sub = [loc.kommun, loc.lan, loc.country].filter(Boolean).join(' · ') || `${loc.lat.toFixed(3)}, ${loc.lon.toFixed(3)}`;
   $('place').innerHTML = `${esc(loc.name)}<small id="placeSub">${esc(sub)}</small>`;
   $('pbName').textContent = loc.name;
   renderFavs();
@@ -988,6 +1027,7 @@ const sameSpot = (a, b) => a && b && a.lat === b.lat && a.lon === b.lon;
 
 async function refresh({ force = false } = {}) {
   const loc = state.loc;
+  if (!loc || loc.resolvingTimezone) return;
   const token = ++refreshSeq;
   const btn = $('refresh');
   btn.setAttribute('aria-busy', 'true');
@@ -1000,7 +1040,7 @@ async function refresh({ force = false } = {}) {
     const grid = buildGrid(data);
     if (!grid.length) throw new Error('Källorna saknar prognos för de närmaste timmarna');
     state.data = data;
-    state.fetched = Date.now();
+    state.fetched = Date.parse(data.generated);
     state.grid = grid;
     state.days = buildDays(grid, data);
     // Ny ort: markören till nu och dygnslistan i utgångsläge. Samma ort
@@ -1011,7 +1051,7 @@ async function refresh({ force = false } = {}) {
     renderNow();
     renderChart();
     renderDays();
-    $('meta').textContent = `Uppdaterad ${timeFmt.format(new Date(data.generated))} · ${data.sources.length} källor · sammanvägning med lika vikt`;
+    $('meta').textContent = `Uppdaterad ${timeFmt.format(new Date(data.generated))} · ${data.sources.length} källor · tid i ${tz}`;
   } catch (err) {
     if (token !== refreshSeq) return;
     if (!sameSpot(state.data, loc)) renderEmpty();
@@ -1068,17 +1108,17 @@ function initSearch() {
   input.addEventListener('input', () => {
     clearTimeout(timer);
     const q = input.value.trim();
+    const mine = ++seq;
     if (q.length < 2) return close();
     timer = setTimeout(async () => {
       // På en långsam mobiluppkoppling kan svaret på "sto" komma efter
       // svaret på "stock" – bara den senaste sökningen får rita listan.
-      const mine = ++seq;
       try {
         const results = await Sources.searchPlaces(q);
         if (mine !== seq) return;
         if (!results.length) { box.innerHTML = '<button disabled>Ingen träff</button>'; box.classList.add('open'); return; }
         box.innerHTML = results.map((r, i) => {
-          const rad2 = [r.kommun, r.lan, r.folk > 200 ? `${r.folk.toLocaleString('sv-SE')}\u00a0inv.` : null]
+          const rad2 = [r.kommun, r.lan, r.country, r.folk > 200 ? `${r.folk.toLocaleString('sv-SE')}\u00a0inv.` : null]
             .filter(Boolean).join(' · ');
           return `<button data-i="${i}">
             <span class="r-top"><span class="r-name">${esc(r.name)}</span>${r.typ ? `<span class="r-typ">${esc(r.typ)}</span>` : ''}</span>
@@ -1212,33 +1252,6 @@ function initHourStrip() {
   });
 }
 
-/* ---------- Feedback ---------- */
-
-// Adressen sätts ihop först vid klick, så att den inte ligger läsbar i
-// källkoden för skräppostrobotar.
-const FEEDBACK_TO = ['dennis.wessman', 'gmail', 'com'];
-
-function initFeedback() {
-  $('feedback').addEventListener('click', () => {
-    const loc = state.loc;
-    const rader = [
-      'Skriv gärna vad du gillar, saknar eller tycker ser fel ut:',
-      '',
-      '',
-      '--- teknisk info, hjälper felsökningen ---',
-      `Plats: ${loc ? `${loc.name} (${loc.lat.toFixed(3)}, ${loc.lon.toFixed(3)})` : 'okänd'}`,
-      `Visar: ${state.range} timmar`,
-      `Källor: ${activeSources().map(sourceLabel).join(', ') || 'inga'}`,
-      `Hämtad: ${state.data ? new Date(state.data.generated).toLocaleString('sv-SE') : '–'}`,
-      `Skärm: ${window.innerWidth}×${window.innerHeight}`,
-      `Webbläsare: ${navigator.userAgent}`,
-    ];
-    const to = `${FEEDBACK_TO[0]}@${FEEDBACK_TO[1]}.${FEEDBACK_TO[2]}`;
-    location.href = `mailto:${to}?subject=${encodeURIComponent('Väderdashboard – feedback')}` +
-      `&body=${encodeURIComponent(rader.join('\n'))}`;
-  });
-}
-
 function initTableSheet() {
   const dlg = $('tableSheet');
   const toggle = $('toggleSources');
@@ -1282,7 +1295,6 @@ async function boot() {
   initPlacePanel();
   initTableSheet();
   initHourStrip();
-  initFeedback();
   $('geo').addEventListener('click', () => { closePanel(); useGeolocation(); });
   $('refresh').addEventListener('click', () => { if (state.loc) refresh({ force: true }); });
 
@@ -1327,13 +1339,13 @@ async function boot() {
   // färska siffror om de i rutan hunnit bli gamla.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible' || !state.loc) return;
-    if (Date.now() - (state.fetched || 0) > 15 * 60 * 1000) refresh({ force: true });
+    if (Date.now() - (state.fetched || 0) >= 6 * 3600 * 1000) refresh();
   });
 
   setInterval(() => { if (state.loc && document.visibilityState === 'visible') refresh(); }, 10 * 60 * 1000);
 
   const saved = load(STORE.loc, null);
-  await setLocation(saved || { name: 'Stockholm', kommun: 'Stockholms kommun', lan: 'Stockholms län', lat: 59.3293, lon: 18.0686 }, { remember: !saved });
+  await setLocation(saved || { name: 'Stockholm', kommun: 'Stockholms kommun', lan: 'Stockholms län', country: 'Sverige', timezone: DEFAULT_TZ, lat: 59.3293, lon: 18.0686 }, { remember: !saved });
 }
 
 boot();

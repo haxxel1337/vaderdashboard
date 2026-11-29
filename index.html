@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Väderdashboard – troligaste prognos</title>
-<meta name="description" content="SMHI, Yr och ECMWF på samma sida, sammanvägda till en troligaste prognos för valfri svensk kommun.">
+<meta name="description" content="Jämför prognoser från ECMWF, GFS, ICON, Yr och SMHI för platser över hela världen.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f4f3f0" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#121211" media="(prefers-color-scheme: dark)">
@@ -43,7 +43,7 @@
 
     <div class="panel" id="placePanel">
       <div class="search">
-        <input id="q" type="search" placeholder="Sök kommun eller ort…" autocomplete="off" aria-label="Sök plats" enterkeyhint="search">
+        <input id="q" type="search" placeholder="Sök stad eller koordinater…" autocomplete="off" aria-label="Sök plats" enterkeyhint="search">
         <div class="results" id="results" role="listbox"></div>
       </div>
       <button class="btn geo" id="geo" title="Använd min position">
@@ -119,9 +119,9 @@
     <p id="meta">&nbsp;</p>
     <p>Data: <a href="https://www.smhi.se/data/oppna-data" target="_blank" rel="noopener">SMHI öppna data</a> (CC BY 4.0) ·
       <a href="https://api.met.no/" target="_blank" rel="noopener">MET Norway / Yr</a> (NLOD, CC BY 4.0) ·
-      <a href="https://open-meteo.com/" target="_blank" rel="noopener">ECMWF via Open-Meteo</a> (CC BY 4.0).
+      <a href="https://open-meteo.com/" target="_blank" rel="noopener">ECMWF, GFS och ICON via Open-Meteo</a> (CC BY 4.0).
       Prognoser är osäkra – sammanvägningen minskar men tar inte bort osäkerheten.</p>
-    <p><button type="button" class="linkbtn" id="feedback">Hittat något som saknas eller ser fel ut? Skicka en rad.</button></p>
+    <p>Bygger på <a href="https://github.com/denniswessman-hub/vaderdashboard">Väderdashboard av Dennis Wessman</a>.</p>
   </footer>
 </div>
 

@@ -81,7 +81,7 @@ function ecmwfBody() {
   return { hourly: { time, temperature_2m, precipitation, precipitation_probability, weather_code, cloud_cover, wind_speed_10m, wind_direction_10m, wind_gusts_10m, relative_humidity_2m } };
 }
 
-const browser = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium-1194/chrome-linux/chrome' });
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 const ctx = await browser.newContext({ viewport: { width: 1180, height: 1400 } });
 
 const json = (body) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
