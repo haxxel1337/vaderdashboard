@@ -41,6 +41,32 @@ test('validerar koordinater och tillåter bara listade källor och den egna webb
   assert.equal(upstream.mock.callCount(), 0);
 });
 
+test('ger rätt CORS-svar för båda webbplatserna och matchar hela origin', async (t) => {
+  const { env } = setup(t);
+  const customOrigin = 'https://weather.haxxel.dev';
+  env.SITE_ORIGINS = `${origin}, ${customOrigin}`;
+  const upstream = t.mock.method(globalThis, 'fetch', async () => Response.json({ forecast: 1 }));
+
+  for (const caller of [origin, customOrigin]) {
+    const response = await request(env, undefined, caller);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Access-Control-Allow-Origin'), caller);
+    assert.equal(response.headers.get('Vary'), 'Origin');
+  }
+
+  for (const caller of [`${customOrigin}.example.com`, `${customOrigin}/`, 'http://weather.haxxel.dev', 'null']) {
+    const response = await request(env, undefined, caller);
+    assert.equal(response.status, 403);
+    assert.equal(response.headers.get('Access-Control-Allow-Origin'), null);
+  }
+  assert.equal(upstream.mock.callCount(), 1);
+
+  delete env.SITE_ORIGINS;
+  env.SITE_ORIGIN = customOrigin;
+  assert.equal((await request(env, undefined, customOrigin)).status, 200);
+  assert.equal((await request(env)).status, 403);
+});
+
 test('delar pågående och cachade prognoser per källa och plats', async (t) => {
   const { env } = setup(t);
   let resolveUpstream;

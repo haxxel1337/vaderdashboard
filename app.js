@@ -1056,7 +1056,7 @@ async function refresh({ force = false } = {}) {
     renderDays();
     const downloaded = new Date(data.generated);
     const stale = data.sources.every((s) => s.stale);
-    $('meta').textContent = `${stale ? 'Äldre prognos' : 'Uppdaterad'} ${dateFmt.format(downloaded)} ${timeFmt.format(downloaded)} · ${data.sources.length} källor · tid i ${tz}`;
+    $('meta').textContent = `${navigator.onLine === false ? 'Offline · sparad prognos' : stale ? 'Äldre prognos' : 'Uppdaterad'} ${dateFmt.format(downloaded)} ${timeFmt.format(downloaded)} · ${data.sources.length} källor · tid i ${tz}`;
   } catch (err) {
     if (token !== refreshSeq) return;
     if (!sameSpot(state.data, loc)) renderEmpty();
@@ -1293,6 +1293,11 @@ function initTableSheet() {
 }
 
 async function boot() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./service-worker.js').catch((error) => {
+      console.warn('Väderdashboardens offlinecache gick inte att starta', error);
+    });
+  }
   state.favs = load(STORE.favs, []);
   initTheme();
   initSearch();

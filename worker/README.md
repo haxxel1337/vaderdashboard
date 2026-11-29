@@ -6,7 +6,7 @@ GitHub Pages visar dashboarden. En Cloudflare Worker på gratisnivån kan ge mob
 
 1. Använd ett Cloudflare-konto på Workers Free.
 2. Driftsätt från mappen `worker` med `npx wrangler deploy`. Wrangler är Cloudflares kommandoverktyg. Vid behov loggar kontoinnehavaren in med `npx wrangler login`. Efter en första driftsättning kan GitHub-repot även anslutas till Cloudflare Workers Builds med rotkatalogen `worker`.
-3. Sätt `content` i `<meta name="weather-worker">` i `index.html` till den tilldelade `https://…workers.dev`-adressen. Använder sidan en annan domän, ändra även `SITE_ORIGIN` i `wrangler.toml` till sidans origin utan sökväg.
+3. Sätt `content` i `<meta name="weather-worker">` i `index.html` till den tilldelade `https://…workers.dev`-adressen. `SITE_ORIGINS` i `wrangler.toml` listar webbplatsens tillåtna origin, åtskilda med kommatecken och utan sökvägar. Både GitHub Pages-adressen och `https://weather.haxxel.dev` är förberedda.
 4. Verifiera med `/forecast?source=yr&lat=58.07046&lon=11.8181`. Ett lyckat svar innehåller MET Norways prognos och ett `X-Weather-Fetched-At`-huvud. Kontrollera sedan Cloudflares logg för den första schemalagda körningen.
 
 ## Schema och cache

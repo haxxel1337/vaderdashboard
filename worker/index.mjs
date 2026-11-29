@@ -95,11 +95,13 @@ function cacheStub(env) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    const origin = env.SITE_ORIGIN || DEFAULT_ORIGIN;
+    const origins = (env.SITE_ORIGINS || env.SITE_ORIGIN || DEFAULT_ORIGIN)
+      .split(',').map((origin) => origin.trim()).filter(Boolean);
     const requestedOrigin = request.headers.get('Origin');
-    if (requestedOrigin && requestedOrigin !== origin) {
+    if (requestedOrigin !== null && !origins.includes(requestedOrigin)) {
       return errorResponse('Origin not allowed', 403);
     }
+    const origin = requestedOrigin ?? origins[0] ?? DEFAULT_ORIGIN;
     if (url.pathname !== '/forecast') return withCors(errorResponse('Not found', 404), origin);
     if (request.method === 'OPTIONS') return withCors(new Response(null, { status: 204 }), origin);
     if (request.method !== 'GET') return withCors(errorResponse('Method not allowed', 405), origin);

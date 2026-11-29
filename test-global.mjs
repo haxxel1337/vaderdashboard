@@ -9,8 +9,9 @@ const scripts = Object.fromEntries(['sources.js', 'app.js'].map((name) =>
 function loadForecastSources(workerBase = '') {
   const requests = [];
   const cache = new Map();
+  const navigator = { onLine: true };
   const context = vm.createContext({
-    URL, URLSearchParams, AbortController, setTimeout, clearTimeout,
+    navigator, URL, URLSearchParams, AbortController, setTimeout, clearTimeout,
     document: { querySelector: () => ({ content: workerBase }) },
     localStorage: {
       get length() { return cache.size; },
@@ -44,7 +45,7 @@ function loadForecastSources(workerBase = '') {
     },
   });
   vm.runInContext(scripts['sources.js'], context);
-  return { sources: vm.runInContext('Sources', context), requests };
+  return { sources: vm.runInContext('Sources', context), requests, navigator };
 }
 
 test('söker globalt, skiljer orter med land och läser koordinater', async () => {
@@ -95,3 +96,54 @@ test('räknar lokala dygn över sommartid och kvartstidszoner', () => {
   assert.equal(run("combine([{ temp: 4 }]).agreement"), null);
   assert.equal(run("median(consensusValues({ ecmwf: 1, gfs: 4, icon: 5, yr: 20 }))"), 4);
 });
+
+test('visar tidigare hämtad prognos offline och gör inga nätanrop', async () => {
+  const { sources, requests, navigator } = loadForecastSources();
+  const online = await sources.loadAll(41.85, -87.65);
+  const requestCount = requests.length;
+  navigator.onLine = false;
+  const offline = await sources.loadAll(41.85, -87.65, { force: true });
+  assert.equal(offline.generated, online.generated);
+  assert.ok(offline.sources.every((source) => source.stale));
+  await assert.rejects(sources.loadAll(35.68, 139.76), /Ingen sparad prognos/);
+  assert.equal(requests.length, requestCount);
+});
+
+for (const scope of ['https://weather.haxxel.dev/', 'https://haxxel1337.github.io/vaderdashboard/']) {
+  test(`service workern öppnar den cachade appen offline på ${scope}`, async () => {
+    const script = readFileSync(new URL('service-worker.js', import.meta.url), 'utf8');
+    const handlers = new Map();
+    const entries = new Map();
+    const index = new URL('index.html', scope).href;
+    const cache = {
+      addAll: async (requests) => {
+        for (const request of requests) entries.set(request.url, new Response(request.url));
+      },
+      match: async (key) => entries.get(key),
+    };
+    vm.runInNewContext(script, {
+      URL, Request, Response,
+      self: { registration: { scope }, addEventListener: (name, handler) => handlers.set(name, handler) },
+      caches: { open: async () => cache },
+      fetch: async () => { throw new Error('offline'); },
+    });
+
+    let installed;
+    handlers.get('install')({ waitUntil: (promise) => { installed = promise; } });
+    await installed;
+    assert.ok(entries.has(index));
+    assert.ok(entries.has(new URL('manifest.json', scope).href));
+
+    let result;
+    const send = (url, mode) => {
+      handlers.get('fetch')({
+        request: { url, method: 'GET', mode },
+        respondWith: (promise) => { result = promise; },
+      });
+    };
+    send('https://api.open-meteo.com/v1/forecast', 'cors');
+    assert.equal(result, undefined);
+    send(scope, 'navigate');
+    assert.equal(await (await result).text(), index);
+  });
+}

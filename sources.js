@@ -17,6 +17,7 @@ const Sources = (() => {
   const workerBase = (typeof document === 'undefined' ? '' :
     document.querySelector('meta[name="weather-worker"]')?.content || '').replace(/\/$/, '');
   const FORECAST_TTL = workerBase ? 10 * 60 * 1000 : CACHE_TTL;
+  const MAX_LOCAL_FORECAST_AGE = 24 * 3600 * 1000;
   const GEO_TTL = 30 * 24 * 3600 * 1000;   // koordinater för en ort ändras inte
   const hourKey = (iso) => new Date(iso).toISOString().slice(0, 13) + ':00:00Z';
 
@@ -242,13 +243,33 @@ const Sources = (() => {
   ];
 
   async function loadAll(lat, lon, { force = false } = {}) {
-    const run = (key, fn) => (force ? fn().then((v) => { cacheSet(key, v); return v; }) : cached(key, fn, FORECAST_TTL));
+    async function loadSource(id, fetchSource) {
+      const key = KEY(id, lat, lon);
+      const offline = globalThis.navigator?.onLine === false;
+      const fresh = !offline && !force && cacheGet(key, FORECAST_TTL);
+      if (fresh) return fresh;
+
+      const previous = cacheGet(key, MAX_LOCAL_FORECAST_AGE);
+      const canUsePrevious = previous && Date.now() - Date.parse(previous.fetchedAt) < MAX_LOCAL_FORECAST_AGE;
+      if (offline) {
+        if (canUsePrevious) return { ...previous, stale: true };
+        throw Object.assign(new Error('Ingen sparad prognos'), { status: id === 'smhi' ? 404 : undefined });
+      }
+      try {
+        const value = await fetchSource();
+        cacheSet(key, value);
+        return value;
+      } catch (err) {
+        if (canUsePrevious && err.status !== 404) return { ...previous, stale: true };
+        throw err;
+      }
+    }
     const jobs = globalModels.map((model) => [model.id, () => openMeteo(lat, lon, model)]);
     jobs.push(['yr', () => yr(lat, lon)]);
     // Grov gräns kring SNOW-området. SMHI avgör täckningen nära kanterna.
     if (lat >= 49 && lat <= 74 && lon >= -19 && lon <= 55) jobs.unshift(['smhi', () => smhi(lat, lon)]);
     const settled = await Promise.allSettled(
-      jobs.map(([id, fn]) => run(KEY(id, lat, lon), fn))
+      jobs.map(([id, fn]) => loadSource(id, fn))
     );
 
     const sources = [];
@@ -259,7 +280,9 @@ const Sources = (() => {
       else if (id !== 'smhi' || res.reason?.status !== 404) errors[id] = String(res.reason && res.reason.message ? res.reason.message : res.reason);
     });
 
-    if (!sources.length) throw new Error(Object.values(errors).join(' · ') || 'Ingen källa svarade');
+    if (!sources.length) throw new Error(globalThis.navigator?.onLine === false
+      ? 'Ingen sparad prognos för platsen. Anslut till internet för att hämta vädret.'
+      : Object.values(errors).join(' · ') || 'Ingen källa svarade');
     return { lat, lon, generated: sources.map((s) => s.fetchedAt).sort().at(-1), sources, errors };
   }
 
@@ -369,6 +392,7 @@ const Sources = (() => {
   // solarmidnight/solarnoon.visible vilket av de två som råder.
   // Månfasen är grader 0–360: 0 nymåne, 90 första kvarteret, 180 fullmåne.
   async function sunMoon(lat, lon, date, offset) {
+    if (globalThis.navigator?.onLine === false) return null;
     const key = `vd.cache.sun.${date}.${lat.toFixed(3)},${lon.toFixed(3)}`;
     return cached(key, async () => {
       const q = `?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}&date=${date}&offset=${encodeURIComponent(offset)}`;

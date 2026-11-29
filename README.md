@@ -22,3 +22,9 @@ GitHub Pages serverar HTML, CSS och JavaScript. I grundversionen hämtas en ort 
 - [SMHI SNOW](https://opendata.smhi.se/metfcst/snow1gv1/)
 
 Projektet bygger på [Väderdashboard av Dennis Wessman](https://github.com/denniswessman-hub/vaderdashboard) och behåller originalets [MIT-licens](LICENSE).
+
+## Installera som app
+
+Öppna dashboarden i Safari på iPhone och välj **Dela → Lägg till på hemskärmen**. Aktivera **Öppna som webbapp** om alternativet visas. Android och datorer kan använda webbläsarens installationsmeny. Efter ett första besök kan appen öppna offline och visa en tidigare hämtad prognos om det finns en sparad för orten. Offlinevyn markerar när prognosen hämtades.
+
+En installation och dess favoriter tillhör adressens webbursprung. Om du först installerade från `github.io`, öppna den egna domänen i Safari och lägg till appen därifrån.

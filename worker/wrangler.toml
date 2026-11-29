@@ -4,7 +4,7 @@ compatibility_date = "2026-11-29"
 workers_dev = true
 
 [vars]
-SITE_ORIGIN = "https://haxxel1337.github.io"
+SITE_ORIGINS = "https://haxxel1337.github.io, https://weather.haxxel.dev"
 WARM_LOCATIONS = "58.07046,11.81810;59.3293,18.0686"
 
 [triggers]
