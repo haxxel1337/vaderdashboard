@@ -1,0 +1,19 @@
+name = "vaderdashboard-api"
+main = "index.mjs"
+compatibility_date = "2026-11-29"
+workers_dev = true
+
+[vars]
+SITE_ORIGIN = "https://haxxel1337.github.io"
+WARM_LOCATIONS = "58.07046,11.81810;59.3293,18.0686"
+
+[triggers]
+crons = ["15 */6 * * *"]
+
+[[durable_objects.bindings]]
+name = "FORECAST_CACHE"
+class_name = "ForecastCache"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ForecastCache"]

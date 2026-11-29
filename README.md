@@ -15,7 +15,7 @@ npm test
 
 ## Drift
 
-GitHub Pages serverar HTML, CSS och JavaScript. I grundversionen hämtas en ort när den öppnas och prognossvaren cachas lokalt i sex timmar. Uppdateringsknappen gör en manuell hämtning. Open-Meteos öppna API är avsett för icke-kommersiellt bruk. Se [publiceringsguiden](PUBLICERA.md).
+GitHub Pages serverar HTML, CSS och JavaScript. I grundversionen hämtas en ort när den öppnas och prognossvaren cachas lokalt i sex timmar. Uppdateringsknappen gör en manuell hämtning. Open-Meteos öppna API är avsett för icke-kommersiellt bruk. Se [publiceringsguiden](PUBLICERA.md). För en delad cache och fyra hämtningar per dygn för utvalda orter, se [Cloudflare Workern](worker/README.md).
 
 - [Open-Meteos geokodning och prognoser](https://open-meteo.com/en/docs)
 - [MET Norway Locationforecast](https://api.met.no/doc/locationforecast/)

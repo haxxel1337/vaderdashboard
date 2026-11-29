@@ -14,6 +14,9 @@ const Sources = (() => {
   'use strict';
 
   const CACHE_TTL = 6 * 3600 * 1000;
+  const workerBase = (typeof document === 'undefined' ? '' :
+    document.querySelector('meta[name="weather-worker"]')?.content || '').replace(/\/$/, '');
+  const FORECAST_TTL = workerBase ? 10 * 60 * 1000 : CACHE_TTL;
   const GEO_TTL = 30 * 24 * 3600 * 1000;   // koordinater för en ort ändras inte
   const hourKey = (iso) => new Date(iso).toISOString().slice(0, 13) + ':00:00Z';
 
@@ -53,14 +56,27 @@ const Sources = (() => {
     return value;
   }
 
-  async function getJson(url, timeout = 12000) {
+  async function getJson(url, timeout = 12000, includeForecastMetadata = false) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeout);
     try {
       const res = await fetch(url, { signal: ctrl.signal });
       if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status} från ${new URL(url).host}`), { status: res.status });
-      return await res.json();
+      const raw = await res.json();
+      if (!includeForecastMetadata) return raw;
+      const remoteTime = res.headers?.get('X-Weather-Fetched-At');
+      return {
+        raw,
+        fetchedAt: Number.isFinite(Date.parse(remoteTime)) ? remoteTime : new Date().toISOString(),
+        stale: res.headers?.get('X-Weather-Stale') === '1',
+      };
     } finally { clearTimeout(timer); }
+  }
+
+  function getForecast(url, source, lat, lon) {
+    if (!workerBase) return getJson(url, 12000, true);
+    const query = new URLSearchParams({ source, lat: lat.toFixed(4), lon: lon.toFixed(4) });
+    return getJson(`${workerBase}/forecast?${query}`, 14000, true);
   }
 
   /* ---------- symboler ---------- */
@@ -116,7 +132,7 @@ const Sources = (() => {
   async function smhi(lat, lon) {
     const url = 'https://opendata-download-metfcst.smhi.se/api/category/snow1g/version/1' +
       `/geotype/point/lon/${Number(lon).toFixed(6)}/lat/${Number(lat).toFixed(6)}/data.json`;
-    const raw = await getJson(url);
+    const { raw, fetchedAt, stale } = await getForecast(url, 'smhi', lat, lon);
     const series = raw.timeSeries || [];
     if (!series.length) throw new Error('SMHI: tom tidsserie');
 
@@ -145,7 +161,7 @@ const Sources = (() => {
       row.pop = next ? next._pop : null;
     });
 
-    return { id: 'smhi', name: 'SMHI', model: 'SNOW1g v1', updated: raw.referenceTime || raw.createdTime || null, hours: rows };
+    return { id: 'smhi', name: 'SMHI', model: 'SNOW1g v1', updated: raw.referenceTime || raw.createdTime || null, fetchedAt, stale, hours: rows };
   }
 
   /* ---------- Yr / MET Norway ---------- */
@@ -153,7 +169,7 @@ const Sources = (() => {
   async function yr(lat, lon) {
     const url = 'https://api.met.no/weatherapi/locationforecast/2.0/compact' +
       `?lat=${Number(lat).toFixed(4)}&lon=${Number(lon).toFixed(4)}`;
-    const raw = await getJson(url);
+    const { raw, fetchedAt, stale } = await getForecast(url, 'yr', lat, lon);
     const series = raw?.properties?.timeseries || [];
     if (!series.length) throw new Error('Yr: tom tidsserie');
 
@@ -177,7 +193,7 @@ const Sources = (() => {
       };
     });
 
-    return { id: 'yr', name: 'Yr', model: 'MET Norway', updated: raw?.properties?.meta?.updated_at || null, hours: rows };
+    return { id: 'yr', name: 'Yr', model: 'MET Norway', updated: raw?.properties?.meta?.updated_at || null, fetchedAt, stale, hours: rows };
   }
 
   /* ---------- ECMWF via Open-Meteo ---------- */
@@ -190,7 +206,7 @@ const Sources = (() => {
       '&hourly=temperature_2m,relative_humidity_2m,precipitation,precipitation_probability,' +
       'weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,wind_gusts_10m' +
       `&models=${model}&wind_speed_unit=ms&forecast_days=10&timezone=UTC`;
-    const raw = await getJson(url);
+    const { raw, fetchedAt, stale } = await getForecast(url, id, lat, lon);
     const h = raw.hourly;
     if (!h || !h.time) throw new Error(`${name}: tomt svar`);
 
@@ -213,12 +229,12 @@ const Sources = (() => {
       row.pop = next ? next._pop : null;
     });
 
-    return { id, name, model: `${name} via Open-Meteo`, updated: null, hours: rows };
+    return { id, name, model: `${name} via Open-Meteo`, updated: null, fetchedAt, stale, hours: rows };
   }
 
   /* ---------- publikt ---------- */
 
-  const KEY = (id, lat, lon) => `vd.cache.global.${id}.${lat.toFixed(4)},${lon.toFixed(4)}`;
+  const KEY = (id, lat, lon) => `vd.cache.global.${workerBase || 'direct'}.${id}.${lat.toFixed(4)},${lon.toFixed(4)}`;
   const globalModels = [
     { id: 'ecmwf', name: 'ECMWF IFS', model: 'ecmwf_ifs025' },
     { id: 'gfs', name: 'NOAA GFS', model: 'ncep_gfs_global' },
@@ -226,13 +242,13 @@ const Sources = (() => {
   ];
 
   async function loadAll(lat, lon, { force = false } = {}) {
-    const run = (key, fn) => (force ? fn().then((v) => { cacheSet(key, v); return v; }) : cached(key, fn));
+    const run = (key, fn) => (force ? fn().then((v) => { cacheSet(key, v); return v; }) : cached(key, fn, FORECAST_TTL));
     const jobs = globalModels.map((model) => [model.id, () => openMeteo(lat, lon, model)]);
     jobs.push(['yr', () => yr(lat, lon)]);
     // Grov gräns kring SNOW-området. SMHI avgör täckningen nära kanterna.
     if (lat >= 49 && lat <= 74 && lon >= -19 && lon <= 55) jobs.unshift(['smhi', () => smhi(lat, lon)]);
     const settled = await Promise.allSettled(
-      jobs.map(([id, fn]) => run(KEY(id, lat, lon), async () => ({ ...await fn(), fetchedAt: new Date().toISOString() })))
+      jobs.map(([id, fn]) => run(KEY(id, lat, lon), fn))
     );
 
     const sources = [];

@@ -6,11 +6,12 @@ import vm from 'node:vm';
 const scripts = Object.fromEntries(['sources.js', 'app.js'].map((name) =>
   [name, readFileSync(new URL(name, import.meta.url), 'utf8')]));
 
-function loadForecastSources() {
+function loadForecastSources(workerBase = '') {
   const requests = [];
   const cache = new Map();
   const context = vm.createContext({
-    URL, AbortController, setTimeout, clearTimeout,
+    URL, URLSearchParams, AbortController, setTimeout, clearTimeout,
+    document: { querySelector: () => ({ content: workerBase }) },
     localStorage: {
       get length() { return cache.size; },
       key: (i) => [...cache.keys()][i],
@@ -27,8 +28,14 @@ function loadForecastSources() {
           latitude: 41.85, longitude: -87.65, feature_code: 'PPLA2',
         }] }) };
       }
-      if (url.hostname === 'api.open-meteo.com' && url.searchParams.get('models')) {
-        return { ok: true, json: async () => ({ hourly: {
+      const isWorker = url.origin === workerBase;
+      const source = url.searchParams.get('source');
+      if (isWorker && source === 'yr') return { ok: false, status: 503 };
+      if (isWorker || (url.hostname === 'api.open-meteo.com' && url.searchParams.get('models'))) {
+        return { ok: true, headers: new Headers(isWorker ? {
+          'X-Weather-Fetched-At': '2026-11-29T06:15:00.000Z',
+          'X-Weather-Stale': source === 'icon' ? '1' : '0',
+        } : {}), json: async () => ({ hourly: {
           time: ['2026-11-29T09:00', '2026-11-29T10:00', '2026-11-29T11:00'],
           temperature_2m: [3, 4, null], precipitation: [1, 0, null],
         } }) };
@@ -63,6 +70,18 @@ test('hämtar globala modeller i Chicago, återanvänder cachen och klarar bortf
   const cached = await sources.loadAll(41.85, -87.65);
   assert.equal(cached.generated, forecast.generated);
   assert.equal(requests.filter((url) => url.hostname === 'api.open-meteo.com').length, 3);
+});
+
+test('använder Workerns tidsstämpel och markerar äldre prognoser', async () => {
+  const workerBase = 'https://weather.example';
+  const { sources, requests } = loadForecastSources(workerBase);
+  const forecast = await sources.loadAll(41.85, -87.65);
+  assert.equal(forecast.generated, '2026-11-29T06:15:00.000Z');
+  assert.equal(forecast.sources.find((source) => source.id === 'icon').stale, true);
+  assert.equal(forecast.sources.find((source) => source.id === 'gfs').stale, false);
+  assert.match(forecast.errors.yr, /503/);
+  assert.equal(requests.length, 4);
+  assert.ok(requests.every((url) => url.origin === workerBase));
 });
 
 test('räknar lokala dygn över sommartid och kvartstidszoner', () => {

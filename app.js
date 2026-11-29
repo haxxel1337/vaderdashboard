@@ -322,11 +322,13 @@ function buildGrid(data, hours = 240) {
   const start = new Date();
   start.setUTCMinutes(0, 0, 0);
   const rows = [];
+  const stale = new Set(data.sources.filter((s) => s.stale).map((s) => s.id));
   for (let i = 0; i < hours; i++) {
     const t = start.getTime() + i * 36e5;
     const per = {};
     for (const s of data.sources) per[s.id] = sampleAt(s, t);
-    const consensus = combine(consensusValues(per));
+    const fresh = Object.fromEntries(Object.entries(per).filter(([id, value]) => value && !stale.has(id)));
+    const consensus = combine(consensusValues(Object.keys(fresh).length ? fresh : per));
     if (!consensus) continue;
     rows.push({ t, date: new Date(t), per, c: consensus });
   }
@@ -359,7 +361,8 @@ function buildDays(grid, data) {
         symbol: dominantSymbol(rows.map((r) => r.per[s.id]?.symbol), rows),
       };
     }
-    const active = consensusValues(per);
+    const fresh = Object.fromEntries(data.sources.filter((s) => !s.stale && per[s.id]).map((s) => [s.id, per[s.id]]));
+    const active = consensusValues(Object.keys(fresh).length ? fresh : per);
     const mins = active.map((p) => p.min);
     const maxs = active.map((p) => p.max);
     const precips = active.map((p) => p.precip).filter((v) => typeof v === 'number');
@@ -511,7 +514,7 @@ function renderSources() {
     const dev = v && typeof v.temp === 'number' && typeof row.c.temp === 'number' ? v.temp - row.c.temp : null;
     return `<div class="srow">
       <span class="swatch" style="background:${sourceColor(s.id)}"></span>
-      <span class="nm">${sourceLabel(s)}<small>${s.model || ''}</small></span>
+      <span class="nm">${sourceLabel(s)}<small>${s.model || ''}${s.stale ? ' · äldre prognos' : ''}</small></span>
       <span class="val">${v ? fmtTemp(v.temp) : '–'}</span>
       <span class="dev">${dev === null ? '' : `${dev >= 0 ? '+' : '−'}${Math.abs(dev).toFixed(1).replace('.', ',')} °C`}</span>
     </div>`;
@@ -1051,7 +1054,9 @@ async function refresh({ force = false } = {}) {
     renderNow();
     renderChart();
     renderDays();
-    $('meta').textContent = `Uppdaterad ${timeFmt.format(new Date(data.generated))} · ${data.sources.length} källor · tid i ${tz}`;
+    const downloaded = new Date(data.generated);
+    const stale = data.sources.every((s) => s.stale);
+    $('meta').textContent = `${stale ? 'Äldre prognos' : 'Uppdaterad'} ${dateFmt.format(downloaded)} ${timeFmt.format(downloaded)} · ${data.sources.length} källor · tid i ${tz}`;
   } catch (err) {
     if (token !== refreshSeq) return;
     if (!sameSpot(state.data, loc)) renderEmpty();
