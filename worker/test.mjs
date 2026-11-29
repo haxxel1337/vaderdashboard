@@ -116,12 +116,13 @@ test('respekterar MET:s cachehuvuden och serverar märkta reservdata vid fel', a
   assert.equal(called, 3);
 });
 
-test('schemat värmer cache för både Stenungsund och Stockholm', async (t) => {
+test('schemat värmer bara Stenungsund och Stockholm hämtas på begäran', async (t) => {
   const { env } = setup(t);
   const upstream = t.mock.method(globalThis, 'fetch', async () => Response.json({ forecast: 1 }));
   await worker.scheduled({ scheduledTime: Date.now() }, env);
-  assert.equal(upstream.mock.callCount(), 10);
+  assert.equal(upstream.mock.callCount(), 5);
   assert.equal((await request(env)).status, 200);
+  assert.equal(upstream.mock.callCount(), 5);
   assert.equal((await request(env, 'lat=59.3293&lon=18.0686&source=gfs')).status, 200);
-  assert.equal(upstream.mock.callCount(), 10);
+  assert.equal(upstream.mock.callCount(), 6);
 });

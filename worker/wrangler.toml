@@ -5,7 +5,7 @@ workers_dev = true
 
 [vars]
 SITE_ORIGINS = "https://haxxel1337.github.io, https://weather.haxxel.dev"
-WARM_LOCATIONS = "58.07046,11.81810;59.3293,18.0686"
+WARM_LOCATIONS = "58.07046,11.81810"
 
 [triggers]
 crons = ["15 */6 * * *"]

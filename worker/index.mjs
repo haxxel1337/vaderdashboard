@@ -179,7 +179,7 @@ export class ForecastCache {
     this.sql.exec('DELETE FROM budgets WHERE expires <= ?', now);
 
     const places = new Map();
-    for (const loc of String(this.env.WARM_LOCATIONS || '58.07046,11.81810;59.3293,18.0686').split(';')) {
+    for (const loc of String(this.env.WARM_LOCATIONS || '58.07046,11.81810').split(';')) {
       if (places.size >= MAX_SCHEDULED_PLACES) break;
       const [lat, lon, extra] = loc.trim().split(',').map((value) => value.trim());
       const place = extra === undefined && coordinates(lat, lon);

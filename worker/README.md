@@ -11,7 +11,7 @@ GitHub Pages visar dashboarden. En Cloudflare Worker på gratisnivån kan ge mob
 
 ## Schema och cache
 
-Stenungsund och Stockholm uppdateras kl. 00.15, 06.15, 12.15 och 18.15 UTC. Ändra `WARM_LOCATIONS` för att välja upp till åtta orter. Formatet är `lat,lon;lat,lon`. Andra orter hämtas när de öppnas. Koordinater avrundas till två decimaler i cache och anrop. Ungefär sex timmars cache per källa minskar API-anropen. Vid ett tillfälligt avbrott märks reservdata med `X-Weather-Stale: 1` och har kvar sin ursprungliga tidsstämpel.
+Stenungsund uppdateras kl. 00.15, 06.15, 12.15 och 18.15 UTC. Ändra `WARM_LOCATIONS` för att välja upp till åtta orter. Formatet är `lat,lon;lat,lon`. Andra orter hämtas när de öppnas. Koordinater avrundas till två decimaler i cache och anrop. Ungefär sex timmars cache per källa minskar API-anropen. Vid ett tillfälligt avbrott märks reservdata med `X-Weather-Stale: 1` och har kvar sin ursprungliga tidsstämpel.
 
 Proxyn accepterar bara `GET /forecast` med koordinater och ett av källnamnen `ecmwf`, `gfs`, `icon`, `yr` och `smhi`. Den vidarebefordrar inga egna URL:er. Dygnsbudgeten begränsar antalet anrop från publika sökningar och reserverar separat utrymme för schemat. `node --test worker/test.mjs` från repots rot kör testerna med Node.js 22 eller nyare och stubbade väder-API:er.
 
